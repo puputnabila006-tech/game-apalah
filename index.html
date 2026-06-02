@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NeuroEvolution Drone Simulator</title>
+
+<style>
+*{
+box-sizing:border-box;
+margin:0;
+padding:0;
+font-family:Arial,Helvetica,sans-serif;
+}
+
+body{
+display:flex;
+height:100vh;
+overflow:hidden;
+background:#0d1117;
+color:white;
+}
+
+#world{
+flex:1;
+background:#111827;
+cursor:crosshair;
+}
+
+#sidebar{
+width:380px;
+background:#161b22;
+padding:12px;
+overflow:auto;
+border-left:1px solid #333;
+}
+
+.panel{
+background:#1f2937;
+padding:10px;
+border-radius:10px;
+margin-bottom:12px;
+}
+
+h2{
+margin-bottom:10px;
+}
+
+.stat{
+margin:4px 0;
+}
+
+button{
+width:100%;
+padding:10px;
+margin-top:8px;
+border:none;
+border-radius:6px;
+background:#2563eb;
+color:white;
+cursor:pointer;
+}
+
+button:hover{
+background:#1d4ed8;
+}
+
+canvas.mini{
+width:100%;
+background:#0f172a;
+border:1px solid #333;
+margin-top:10px;
+border-radius:8px;
+}
+
+.info{
+font-size:13px;
+color:#ccc;
+margin-top:10px;
+line-height:1.5;
+}
+</style>
+</head>
+<body>
+
+<canvas id="world"></canvas>
+
+<div id="sidebar">
+
+<div class="panel">
+<h2>Neuro Evolution</h2>
+
+<div class="stat">Generasi : <span id="gen">1</span></div>
+<div class="stat">Fitness Terbaik : <span id="best">0</span></div>
+<div class="stat">Fitness Rata-rata : <span id="avg">0</span></div>
+<div class="stat">Drone Hidup : <span id="alive">0</span></div>
+
+<button id="clear">Hapus Rintangan</button>
+</div>
+
+<div class="panel">
+<h3>Jaringan Saraf</h3>
+<canvas id="network" class="mini" width="340" height="260"></canvas>
+</div>
+
+<div class="panel">
+<h3>Grafik Evolusi</h3>
+<canvas id="graph" class="mini" width="340" height="220"></canvas>
+</div>
+
+<div class="info">
+Klik dan drag di arena untuk menggambar rintangan.<br><br>
+Drone akan belajar sendiri menuju target merah menggunakan neural network dan genetic algorithm.
+</div>
+
+</div>
+
+<script>
+
+const world=document.getElementById("world");
+const ctx=world.getContext("2d");
+
+function resize(){
+world.width=window.innerWidth-380;
+world.height=window.innerHeight;
+}
+resize();
+window.addEventListener("resize",resize);
+
+const target={
+x:world.width-120,
+y:world.height/2
+};
+
+let obstacles=[];
+
+let drawing=false;
+let startX=0;
+let startY=0;
+
+class NeuralNetwork{
+
+constructor(){
+
+this.input=5;
+this.hidden=8;
+this.output=2;
+
+this.w1=[];
+this.w2=[];
+
+for(let h=0;h<this.hidden;h++){
+this.w1[h]=[];
+for(let i=0;i<this.input;i++){
+this.w1[h][i]=Math.random()*2-1;
+}
+}
+
+for(let o=0;o<this.output;o++){
+this.w2[o]=[];
+for(let h=0;h<this.hidden;h++){
+this.w2[o][h]=Math.random()*2-1;
+}
+}
+
+this.lastHidden=[];
+this.lastOutput=[];
+}
+
+activate(x){
+return Math.tanh(x);
+}
+
+forward(input){
+
+let hidden=[];
+
+for(let h=0;h<this.hidden;h++){
+
+let sum=0;
+
+for(let i=0;i<this.input;i++){
+sum+=input[i]*this.w1[h][i];
+}
+
+hidden[h]=this.activate(sum);
+}
+
+let output=[];
+
+for(let o=0;o<this.output;o++){
+
+let sum=0;
+
+for(let h=0;h<this.hidden;h++){
+sum+=hidden[h]*this.w2[o][h];
+}
+
+output[o]=this.activate(sum);
+}
+
+this.lastHidden=hidden;
+this.lastOutput=output;
+
+return output;
+}
+
+clone(){
+
+let n=new NeuralNetwork();
+
+n.w1=JSON.parse(JSON.stringify(this.w1));
+n.w2=JSON.parse(JSON.stringify(this.w2));
+
+return n;
+}
+
+mutate(rate=.15){
+
+for(let r of this.w1){
+for(let i=0;i<r.length;i++){
+
+if(Math.random()<rate){
+r[i]+= (Math.random()*2-1)*0.5;
+}
+}
+}
+
+for(let r of this.w2){
+for(let i=0;i<r.length;i++){
+
+if(Math.random()<rate){
+r[i]+= (Math.random()*2-1)*0.5;
+}
+}
+}
+}
+}
+
+class Drone{
+
+constructor(brain){
+
+this.x=80;
+this.y=world.height/2;
+
+this.angle=0;
+this.speed=0;
+
+this.dead=false;
+this.fitness=0;
+
+this.brain=brain||new NeuralNetwork();
+}
+
+sense(){
+
+let d=Math.hypot(
+target.x-this.x,
+target.y-this.y
+);
+
+return[
+this.x/world.width,
+this.y/world.height,
+target.x/world.width,
+target.y/world.height,
+Math.min(d/1000,1)
+];
+}
+
+update(){
+
+if(this.dead) return;
+
+const out=this.brain.forward(this.sense());
+
+this.angle+=out[0]*0.25;
+
+this.speed=2+(out[1]+1);
+
+this.x+=Math.cos(this.angle)*this.speed;
+this.y+=Math.sin(this.angle)*this.speed;
+
+const d=Math.hypot(
+target.x-this.x,
+target.y-this.y
+);
+
+this.fitness=2000-d;
+
+if(d<25){
+
+this.fitness+=5000;
+this.dead=true;
+}
+
+if(
+this.x<0||
+this.x>world.width||
+this.y<0||
+this.y>world.height
+){
+this.dead=true;
+}
+
+for(let o of obstacles){
+
+if(
+this.x>o.x &&
+this.x<o.x+o.w &&
+this.y>o.y &&
+this.y<o.y+o.h
+){
+this.dead=true;
+}
+}
+}
+
+draw(best=false){
+
+ctx.save();
+
+ctx.translate(this.x,this.y);
+ctx.rotate(this.angle);
+
+ctx.fillStyle=best?"#00ff99":"#5eead4";
+
+ctx.beginPath();
+ctx.moveTo(14,0);
+ctx.lineTo(-10,-8);
+ctx.lineTo(-10,8);
+ctx.fill();
+
+ctx.restore();
+}
+}
+
+const POPULATION=100;
+
+let generation=1;
+
+let drones=[];
+let history=[];
+
+function createPopulation(){
+
+drones=[];
+
+for(let i=0;i<POPULATION;i++){
+drones.push(new Drone());
+}
+}
+
+createPopulation();
+
+function evolve(){
+
+drones.sort((a,b)=>b.fitness-a.fitness);
+
+const best=drones[0];
+
+let avg=0;
+
+for(let d of drones){
+avg+=d.fitness;
+}
+avg/=drones.length;
+
+document.getElementById("best").textContent=
+Math.round(best.fitness);
+
+document.getElementById("avg").textContent=
+Math.round(avg);
+
+history.push(best.fitness);
+
+let next=[];
+
+next.push(
+new Drone(best.brain.clone())
+);
+
+for(let i=1;i<POPULATION;i++){
+
+let brain=best.brain.clone();
+brain.mutate();
+
+next.push(
+new Drone(brain)
+);
+}
+
+generation++;
+
+document.getElementById("gen").textContent=
+generation;
+
+drones=next;
+}
+
+function drawNetwork(){
+
+const c=document.getElementById("network");
+const g=c.getContext("2d");
+
+g.clearRect(0,0,c.width,c.height);
+
+let best=drones[0];
+
+if(!best) return;
+
+const nn=best.brain;
+
+const inputX=50;
+const hiddenX=170;
+const outputX=290;
+
+for(let i=0;i<5;i++){
+
+g.fillStyle="#22d3ee";
+
+g.beginPath();
+g.arc(inputX,30+i*40,10,0,Math.PI*2);
+g.fill();
+}
+
+for(let i=0;i<8;i++){
+
+const a=Math.abs(
+nn.lastHidden[i]||0
+);
+
+g.fillStyle=
+`rgba(255,255,0,${0.2+a})`;
+
+g.beginPath();
+g.arc(hiddenX,20+i*28,10,0,Math.PI*2);
+g.fill();
+}
+
+for(let i=0;i<2;i++){
+
+const a=Math.abs(
+nn.lastOutput[i]||0
+);
+
+g.fillStyle=
+`rgba(0,255,100,${0.2+a})`;
+
+g.beginPath();
+g.arc(outputX,90+i*60,12,0,Math.PI*2);
+g.fill();
+}
+}
+
+function drawGraph(){
+
+const c=document.getElementById("graph");
+const g=c.getContext("2d");
+
+g.clearRect(0,0,c.width,c.height);
+
+g.strokeStyle="#00ff88";
+g.lineWidth=2;
+
+g.beginPath();
+
+history.forEach((v,i)=>{
+
+let x=i*4;
+
+let y=
+200-
+(v/7000)*180;
+
+if(i===0) g.moveTo(x,y);
+else g.lineTo(x,y);
+});
+
+g.stroke();
+}
+
+function loop(){
+
+ctx.clearRect(
+0,0,
+world.width,
+world.height
+);
+
+ctx.fillStyle="#ef4444";
+
+ctx.beginPath();
+ctx.arc(
+target.x,
+target.y,
+16,
+0,
+Math.PI*2
+);
+ctx.fill();
+
+ctx.fillStyle="#555";
+
+for(let o of obstacles){
+ctx.fillRect(
+o.x,o.y,o.w,o.h
+);
+}
+
+let alive=0;
+
+for(let i=0;i<drones.length;i++){
+
+let d=drones[i];
+
+d.update();
+
+if(!d.dead){
+alive++;
+}
+
+d.draw(i===0);
+}
+
+document.getElementById("alive").textContent=
+alive;
+
+if(alive===0){
+evolve();
+}
+
+drawNetwork();
+drawGraph();
+
+requestAnimationFrame(loop);
+}
+
+world.addEventListener("mousedown",e=>{
+
+drawing=true;
+
+const r=world.getBoundingClientRect();
+
+startX=e.clientX-r.left;
+startY=e.clientY-r.top;
+});
+
+world.addEventListener("mouseup",e=>{
+
+if(!drawing) return;
+
+drawing=false;
+
+const r=world.getBoundingClientRect();
+
+let x=e.clientX-r.left;
+let y=e.clientY-r.top;
+
+obstacles.push({
+
+x:Math.min(startX,x),
+y:Math.min(startY,y),
+
+w:Math.abs(x-startX),
+h:Math.abs(y-startY)
+
+});
+});
+
+document
+.getElementById("clear")
+.onclick=()=>{
+
+obstacles=[];
+};
+
+loop();
+
+</script>
+</body>
+</html>
